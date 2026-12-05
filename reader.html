@@ -86,6 +86,11 @@
           <p class="muted" id="liveempty">Nobody is waiting.</p>
         </div>
         <div class="card list" style="margin-top:16px">
+          <h3>Questions (sent while you were offline)</h3>
+          <div id="questions"></div>
+          <p class="muted" id="qempty">No questions waiting.</p>
+        </div>
+        <div class="card list" style="margin-top:16px">
           <h3>Sent cups and cards</h3>
           <div id="written"></div>
           <p class="muted" id="wempty">No readings waiting.</p>
@@ -170,22 +175,27 @@ $("toggle").onclick = () => setOnline(!reader.online);
 $("lang").onchange = async () => { await sb.from("readers").update({ language: $("lang").value }).eq("user_id", me.id); };
 window.addEventListener("beforeunload", () => { if (reader?.online) navigator.sendBeacon && setOnline(false); });
 
-const kindName = { chat: "Chat", call: "Voice call", written_cup: "Coffee cup", written_tarot: "Tarot cards" };
+const kindName = { chat: "Chat", call: "Voice call", written_cup: "Coffee cup", written_tarot: "Tarot cards", question: "Question" };
+const leftOf24 = (t) => { const h = 24 - (Date.now() - new Date(t)) / 3600000; return h > 1 ? Math.floor(h) + " h left" : h > 0 ? "less than 1 h left" : "refund due"; };
 const ago = (t) => { const s = Math.round((Date.now() - new Date(t)) / 1000); return s < 60 ? s + " s ago" : s < 3600 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago"; };
 
 async function loadLists() {
   const { data: live } = await sb.from("sessions").select("*").in("status", ["ringing", "live", "paused"]).in("kind", ["chat", "call"]).order("created_at");
   const { data: written } = await sb.from("sessions").select("*").eq("status", "waiting").like("kind", "written_%").order("created_at");
+  const { data: questions } = await sb.from("sessions").select("*").eq("kind", "question").eq("status", "waiting").order("created_at");
+  $("questions").innerHTML = (questions || []).map(s => `<div class="item ${current?.id === s.id ? "sel" : ""}" data-id="${s.id}">
+      Question <small>Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</small></div>`).join("");
+  $("qempty").classList.toggle("hidden", (questions || []).length > 0);
   $("live").innerHTML = (live || []).map(s => `<div class="item ${current?.id === s.id ? "sel" : ""}" data-id="${s.id}">
       ${kindName[s.kind]} ${s.status === "ringing" ? '<span class="tag ring">CALLING</span>' : s.status === "paused" ? '<span class="tag">PAUSED</span>' : ""}
       <small>Client ${s.user_id.slice(0, 6)} · ${ago(s.created_at)}</small></div>`).join("");
   $("liveempty").classList.toggle("hidden", (live || []).length > 0);
   $("written").innerHTML = (written || []).map(s => `<div class="item ${current?.id === s.id ? "sel" : ""}" data-id="${s.id}">
-      ${kindName[s.kind]} <small>Paid ◆ ${s.price} · ${ago(s.created_at)} · answer within 1 hour</small></div>`).join("");
+      ${kindName[s.kind]} <small>Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</small></div>`).join("");
   $("wempty").classList.toggle("hidden", (written || []).length > 0);
-  const all = [...(live || []), ...(written || [])];
+  const all = [...(live || []), ...(written || []), ...(questions || [])];
   document.querySelectorAll(".list .item").forEach(el => el.onclick = () => open(all.find(s => s.id === el.dataset.id)));
-  if (current && !all.find(s => s.id === current.id) && current.kind.startsWith("written") === false) {
+  if (current && !all.find(s => s.id === current.id) && !current.kind.startsWith("written") && current.kind !== "question") {
     // the session ended on the client side
     $("detail").insertAdjacentHTML("afterbegin", '<p class="muted">This session has ended.</p>');
     stopLive();
@@ -200,6 +210,7 @@ async function open(s) {
   current = s;
   loadLists();
   if (s.kind.startsWith("written")) return openWritten(s);
+  if (s.kind === "question") return openQuestion(s);
   const d = $("detail");
   d.innerHTML = `<div class="top" style="margin-bottom:8px"><h2 style="margin:0">${kindName[s.kind]}</h2>
       <span class="pill" id="meter">…</span><span class="sp"></span>
@@ -286,7 +297,7 @@ async function openWritten(s) {
   }
   const facts = Object.entries(det).filter(([k]) => k !== "photos").map(([k, v]) => `<div><b>${esc(k)}:</b> ${esc(v)}</div>`).join("");
   $("detail").innerHTML = `<h2>${kindName[s.kind]}</h2>
-    <p class="muted">Paid ◆ ${s.price} · sent ${ago(s.created_at)}. Please answer within 1 hour.</p>
+    <p class="muted">Paid ◆ ${s.price} · sent ${ago(s.created_at)} · ${leftOf24(s.created_at)}. After 24 hours the client gets the crystals back automatically.</p>
     <div style="margin:8px 0">${facts || '<span class="muted">No details were attached.</span>'}</div>
     <div class="photos">${photos.map(u => `<a href="${esc(u)}" target="_blank"><img src="${esc(u)}" alt="cup photo"></a>`).join("")}</div>
     <h3 style="margin-top:12px">Your reading</h3>
@@ -307,6 +318,33 @@ async function openWritten(s) {
     if (error) { $("werr").textContent = error.message; return; }
     $("detail").innerHTML = '<p class="muted">Refunded.</p>'; current = null; loadLists();
   };
+}
+
+// A question the client sent while you were offline: read the whole thread, answer in it.
+async function openQuestion(s) {
+  const d = $("detail");
+  d.innerHTML = `<div class="top" style="margin-bottom:8px"><h2 style="margin:0">Question</h2>
+      <span class="pill">Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</span><span class="sp"></span>
+      <button class="bad" id="qrefund">I can't answer · refund</button></div>
+    <p class="muted">The client wrote this while you were offline. Your first answer marks the question as answered; you can add more messages for 24 hours.</p>
+    <div class="msgs" id="msgs"></div>
+    <div class="row"><input id="text" placeholder="Write in your language… it is translated for the client"><button class="gold" id="send">Send</button></div>
+    <div class="row"><input type="file" id="photo" accept="image/*" style="width:auto"><span class="muted">Send a photo</span></div>
+    <div class="err" id="derr"></div>`;
+  $("send").onclick = async () => { await sendText(s.id); loadLists(); };
+  $("text").onkeydown = async (e) => { if (e.key === "Enter") { await sendText(s.id); loadLists(); } };
+  $("photo").onchange = () => sendPhoto(s.id);
+  $("qrefund").onclick = async () => {
+    if (!confirm("Give the client their crystals back?")) return;
+    const { error } = await sb.rpc("refund_written_reading", { sid: s.id });
+    if (error) { $("derr").textContent = error.message; return; }
+    $("detail").innerHTML = '<p class="muted">Refunded.</p>'; current = null; loadLists();
+  };
+  const { data: msgs } = await sb.from("messages").select("*").eq("session_id", s.id).order("created_at");
+  (msgs || []).forEach(addMsg);
+  channel = sb.channel("q-" + s.id)
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages", filter: "session_id=eq." + s.id }, (p) => addMsg(p.new))
+    .subscribe();
 }
 
 (async () => { if (url && anon) { client(); const { data: { session } } = await sb.auth.getSession(); if (session) start(); } })();
