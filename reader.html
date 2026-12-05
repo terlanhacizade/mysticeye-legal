@@ -226,6 +226,7 @@ async function open(s) {
   $("send").onclick = () => sendText(s.id);
   $("text").onkeydown = (e) => { if (e.key === "Enter") sendText(s.id); };
   $("photo").onchange = () => sendPhoto(s.id);
+  await addHistory(s);
   const { data: msgs } = await sb.from("messages").select("*").eq("session_id", s.id).order("created_at");
   (msgs || []).forEach(addMsg);
   channel = sb.channel("s-" + s.id)
@@ -239,6 +240,21 @@ async function open(s) {
     if (["done", "refunded"].includes(data.status)) { stopLive(); loadLists(); }
   };
   tick(); tickTimer = setInterval(tick, 15000);
+}
+
+// Earlier chats and questions with the same client (last 60 days), above the current conversation.
+async function addHistory(s) {
+  const since = new Date(Date.now() - 60 * 86400000).toISOString();
+  const { data: past } = await sb.from("sessions").select("id").eq("user_id", s.user_id).in("kind", ["chat", "call", "question"])
+    .neq("id", s.id).gte("created_at", since).order("created_at", { ascending: false }).limit(30);
+  if (!past || !past.length) return;
+  const { data: old } = await sb.from("messages").select("*").in("session_id", past.map(p => p.id)).neq("sender", "system")
+    .order("created_at").limit(300);
+  if (!old || !old.length) return;
+  const box = $("msgs"); if (!box) return;
+  box.insertAdjacentHTML("beforeend", '<p class="muted" style="text-align:center">Earlier messages with this client</p>');
+  for (const m of old) await addMsg(m);
+  box.insertAdjacentHTML("beforeend", '<p class="muted" style="text-align:center">Now</p>');
 }
 
 const shown = new Set();
@@ -310,6 +326,7 @@ async function openWritten(s) {
     if (text.length < 40) { $("werr").textContent = "Please write a little more (at least a few sentences)."; return; }
     const { error } = await sb.rpc("finish_written_reading", { sid: s.id, p_verdict: $("verdict").value, p_reading: text });
     if (error) { $("werr").textContent = error.message; return; }
+    sb.functions.invoke("notify-user", { body: { session_id: s.id } }).catch(() => {}); // push to the client's phone
     $("detail").innerHTML = '<p class="muted">Sent. The client sees your reading in the app.</p>'; current = null; loadLists();
   };
   $("refund").onclick = async () => {
@@ -340,6 +357,7 @@ async function openQuestion(s) {
     if (error) { $("derr").textContent = error.message; return; }
     $("detail").innerHTML = '<p class="muted">Refunded.</p>'; current = null; loadLists();
   };
+  await addHistory(s);
   const { data: msgs } = await sb.from("messages").select("*").eq("session_id", s.id).order("created_at");
   (msgs || []).forEach(addMsg);
   channel = sb.channel("q-" + s.id)
