@@ -46,14 +46,15 @@
   <li>To answer support requests and handle reports of abuse.</li>
 </ul>
 
-<h2>AI readings (Google Gemini)</h2>
-<p>Before any photo, question or birth data is sent to AI, the app asks for your permission. If you allow it, the data needed for that reading is sent securely to our AI provider, <strong>Google (Gemini)</strong>, only to write your reading. Google does not use it to train its models (we use the paid Gemini API). You can turn AI readings off at any time in <em>Profile → AI readings</em>. With AI off, built-in readings are shown and nothing is sent to Google.</p>
-<p><strong>Live chat translation:</strong> if AI readings are on, your chat messages are translated by Google (Gemini) so the Fortune Teller can read them in her language. If AI is off, your messages are delivered without translation.</p>
+<h2>AI readings (OpenAI)</h2>
+<p>Before any photo, question or birth data is sent to AI, the app asks for your permission. If you allow it, the data needed for that reading is sent securely to our AI provider, <strong>OpenAI</strong>, only to write your reading. OpenAI does not use data sent through its API to train its models. You can turn AI readings off at any time in <em>Profile → AI readings</em>. With AI off, built-in readings are shown and nothing is sent to OpenAI.</p>
+<p><strong>Live chat translation:</strong> if AI readings are on, your chat messages are translated by OpenAI so the Fortune Teller can read them in her language. If AI is off, your messages are delivered without translation.</p>
 
 <h2>Who can see your data</h2>
 <ul>
   <li><strong>Supabase</strong> (our server and database provider) stores your account and data.</li>
-  <li><strong>Google (Gemini API)</strong> processes AI readings and translations, only with your permission.</li>
+  <li><strong>OpenAI (API)</strong> processes AI readings and translations, only with your permission.</li>
+  <li><strong>Google (Gemini API)</strong> writes the general daily horoscopes. No personal data is sent to it.</li>
   <li><strong>Apple</strong> processes payments and Sign in with Apple. <strong>Google</strong> processes Google sign-in if you use it.</li>
   <li><strong>The Fortune Teller</strong> (a real person) sees your first name and what you send her in a live session or written reading.</li>
 </ul>
