@@ -86,7 +86,7 @@
           <p class="muted" id="liveempty">Nobody is waiting.</p>
         </div>
         <div class="card list" style="margin-top:16px">
-          <h3>Questions (sent while you were offline)</h3>
+          <h3>Questions</h3>
           <div id="questions"></div>
           <p class="muted" id="qempty">No questions waiting.</p>
         </div>
@@ -231,7 +231,19 @@ const ago = (t) => { const s = Math.round((Date.now() - new Date(t)) / 1000); re
 async function loadLists() {
   const { data: live } = await sb.from("sessions").select("*").in("status", ["ringing", "live", "paused"]).in("kind", ["chat", "call"]).order("created_at");
   const { data: written } = await sb.from("sessions").select("*").eq("status", "waiting").like("kind", "written_%").order("created_at");
-  const { data: questions } = await sb.from("sessions").select("*").eq("kind", "question").eq("status", "waiting").order("created_at");
+  const { data: waitingQ } = await sb.from("sessions").select("*").eq("kind", "question").eq("status", "waiting").order("created_at");
+  // Answered questions where the client wrote a follow-up you have not answered yet (last 24 h).
+  const { data: doneQ } = await sb.from("sessions").select("*").eq("kind", "question").eq("status", "done")
+    .gte("ended_at", new Date(Date.now() - 24 * 3600 * 1000).toISOString()).order("ended_at");
+  let followUps = [];
+  if (doneQ?.length) {
+    const { data: lastMsgs } = await sb.from("messages").select("session_id, sender, created_at")
+      .in("session_id", doneQ.map(q => q.id)).order("created_at", { ascending: false });
+    const last = {};
+    (lastMsgs || []).forEach(m => { if (!last[m.session_id]) last[m.session_id] = m.sender; });
+    followUps = doneQ.filter(q => last[q.id] === "user").map(q => ({ ...q, followUp: true }));
+  }
+  const questions = [...(waitingQ || []), ...followUps];
   const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   const { data: ended } = await sb.from("sessions").select("*").eq("status", "done").in("kind", ["chat", "call"])
     .eq("crystals_charged", 0).gte("created_at", since).order("created_at", { ascending: false }).limit(20);
@@ -253,7 +265,7 @@ async function loadLists() {
   }
   knownIds = new Set(fresh.map(s => s.id));
   $("questions").innerHTML = (questions || []).map(s => `<div class="item ${current?.id === s.id ? "sel" : ""}" data-id="${s.id}">
-      Question ${langTag(s.user_id)} <small>Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</small></div>`).join("");
+      ${s.followUp ? 'Follow-up <span class="tag">NEW</span>' : "Question"} ${langTag(s.user_id)} <small>Paid ◆ ${s.price} · ${s.followUp ? "answer when you can" : ago(s.created_at) + " · " + leftOf24(s.created_at)}</small></div>`).join("");
   $("qempty").classList.toggle("hidden", (questions || []).length > 0);
   $("live").innerHTML = (live || []).map(s => `<div class="item ${current?.id === s.id ? "sel" : ""}" data-id="${s.id}">
       ${kindName[s.kind]} ${langTag(s.user_id)} ${s.status === "ringing" ? '<span class="tag ring">CALLING</span>' : s.status === "paused" ? '<span class="tag">PAUSED</span>' : ""}
@@ -444,7 +456,7 @@ async function openQuestion(s) {
       <span class="pill">Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</span><span class="sp"></span>
       <button class="bad" id="qrefund">I can't answer · refund</button></div>
     ${langNote(s.user_id, true)}
-    <p class="muted">The client wrote this while you were offline. Your first answer marks the question as answered; you can add more messages for 24 hours.</p>
+    <p class="muted">The client paid for one question + your answer + up to 2 follow-up questions. Answer within 24 hours, or the crystals go back to the client automatically. After your answer you can keep writing for 24 hours.</p>
     <div class="msgs" id="msgs"></div>
     <div class="row"><input id="text" placeholder="Write in your language… it is translated for the client"><button class="gold" id="send">Send</button></div>
     <div class="row"><input type="file" id="photo" accept="image/*" style="width:auto"><span class="muted">Send a photo</span></div>
