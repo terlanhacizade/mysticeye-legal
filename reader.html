@@ -176,6 +176,18 @@ $("lang").onchange = async () => { await sb.from("readers").update({ language: $
 window.addEventListener("beforeunload", () => { if (reader?.online) navigator.sendBeacon && setOnline(false); });
 
 const kindName = { chat: "Chat", call: "Voice call", written_cup: "Coffee cup", written_tarot: "Tarot cards", question: "Question" };
+const LANG_NAME = { en: "English", tr: "Turkish", ru: "Russian", de: "German", pt: "Portuguese", ar: "Arabic", az: "Azerbaijani" };
+const LANG_FLAG = { en: "🇬🇧", tr: "🇹🇷", ru: "🇷🇺", de: "🇩🇪", pt: "🇵🇹", ar: "🇸🇦", az: "🇦🇿" };
+const clientLang = {}; // user_id -> language code
+async function loadLangs(sessions) {
+  const ids = [...new Set(sessions.map(s => s.user_id).filter(id => !(id in clientLang)))];
+  if (!ids.length) return;
+  const { data } = await sb.rpc("client_languages", { uids: ids });
+  (data || []).forEach(r => clientLang[r.user_id] = (r.language || "en").slice(0, 2));
+}
+const langTag = (uid) => { const c = clientLang[uid]; return c ? `<span class="tag">${LANG_FLAG[c] || "🌐"} ${esc(LANG_NAME[c] || c)}</span>` : ""; };
+const langNote = (uid, auto) => { const c = clientLang[uid]; if (!c) return "";
+  return `<p class="pill" style="margin:6px 0">${LANG_FLAG[c] || "🌐"} Client's language: <b>${esc(LANG_NAME[c] || c)}</b>${auto ? " · your messages are translated automatically" : " · write your reading in this language (it is NOT translated)"}</p>`; };
 const leftOf24 = (t) => { const h = 24 - (Date.now() - new Date(t)) / 3600000; return h > 1 ? Math.floor(h) + " h left" : h > 0 ? "less than 1 h left" : "refund due"; };
 const ago = (t) => { const s = Math.round((Date.now() - new Date(t)) / 1000); return s < 60 ? s + " s ago" : s < 3600 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago"; };
 
@@ -183,15 +195,16 @@ async function loadLists() {
   const { data: live } = await sb.from("sessions").select("*").in("status", ["ringing", "live", "paused"]).in("kind", ["chat", "call"]).order("created_at");
   const { data: written } = await sb.from("sessions").select("*").eq("status", "waiting").like("kind", "written_%").order("created_at");
   const { data: questions } = await sb.from("sessions").select("*").eq("kind", "question").eq("status", "waiting").order("created_at");
+  await loadLangs([...(live || []), ...(written || []), ...(questions || [])]);
   $("questions").innerHTML = (questions || []).map(s => `<div class="item ${current?.id === s.id ? "sel" : ""}" data-id="${s.id}">
-      Question <small>Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</small></div>`).join("");
+      Question ${langTag(s.user_id)} <small>Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</small></div>`).join("");
   $("qempty").classList.toggle("hidden", (questions || []).length > 0);
   $("live").innerHTML = (live || []).map(s => `<div class="item ${current?.id === s.id ? "sel" : ""}" data-id="${s.id}">
-      ${kindName[s.kind]} ${s.status === "ringing" ? '<span class="tag ring">CALLING</span>' : s.status === "paused" ? '<span class="tag">PAUSED</span>' : ""}
+      ${kindName[s.kind]} ${langTag(s.user_id)} ${s.status === "ringing" ? '<span class="tag ring">CALLING</span>' : s.status === "paused" ? '<span class="tag">PAUSED</span>' : ""}
       <small>Client ${s.user_id.slice(0, 6)} · ${ago(s.created_at)}</small></div>`).join("");
   $("liveempty").classList.toggle("hidden", (live || []).length > 0);
   $("written").innerHTML = (written || []).map(s => `<div class="item ${current?.id === s.id ? "sel" : ""}" data-id="${s.id}">
-      ${kindName[s.kind]} <small>Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</small></div>`).join("");
+      ${kindName[s.kind]} ${langTag(s.user_id)} <small>Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</small></div>`).join("");
   $("wempty").classList.toggle("hidden", (written || []).length > 0);
   const all = [...(live || []), ...(written || []), ...(questions || [])];
   document.querySelectorAll(".list .item").forEach(el => el.onclick = () => open(all.find(s => s.id === el.dataset.id)));
@@ -305,6 +318,7 @@ async function sendPhoto(sid) {
 }
 
 async function openWritten(s) {
+  await loadLangs([s]);
   const det = s.details || {};
   const photos = [];
   for (const p of det.photos || []) {
@@ -313,6 +327,7 @@ async function openWritten(s) {
   }
   const facts = Object.entries(det).filter(([k]) => k !== "photos").map(([k, v]) => `<div><b>${esc(k)}:</b> ${esc(v)}</div>`).join("");
   $("detail").innerHTML = `<h2>${kindName[s.kind]}</h2>
+    ${langNote(s.user_id, false)}
     <p class="muted">Paid ◆ ${s.price} · sent ${ago(s.created_at)} · ${leftOf24(s.created_at)}. After 24 hours the client gets the crystals back automatically.</p>
     <div style="margin:8px 0">${facts || '<span class="muted">No details were attached.</span>'}</div>
     <div class="photos">${photos.map(u => `<a href="${esc(u)}" target="_blank"><img src="${esc(u)}" alt="cup photo"></a>`).join("")}</div>
@@ -339,10 +354,12 @@ async function openWritten(s) {
 
 // A question the client sent while you were offline: read the whole thread, answer in it.
 async function openQuestion(s) {
+  await loadLangs([s]);
   const d = $("detail");
   d.innerHTML = `<div class="top" style="margin-bottom:8px"><h2 style="margin:0">Question</h2>
       <span class="pill">Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</span><span class="sp"></span>
       <button class="bad" id="qrefund">I can't answer · refund</button></div>
+    ${langNote(s.user_id, true)}
     <p class="muted">The client wrote this while you were offline. Your first answer marks the question as answered; you can add more messages for 24 hours.</p>
     <div class="msgs" id="msgs"></div>
     <div class="row"><input id="text" placeholder="Write in your language… it is translated for the client"><button class="gold" id="send">Send</button></div>
