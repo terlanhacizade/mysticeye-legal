@@ -91,6 +91,11 @@
           <p class="muted" id="qempty">No questions waiting.</p>
         </div>
         <div class="card list" style="margin-top:16px">
+          <h3>Missed chats (last 24 h)</h3>
+          <div id="missed"></div>
+          <p class="muted" id="mempty">No missed chats.</p>
+        </div>
+        <div class="card list" style="margin-top:16px">
           <h3>Sent cups and cards</h3>
           <div id="written"></div>
           <p class="muted" id="wempty">No readings waiting.</p>
@@ -227,7 +232,20 @@ async function loadLists() {
   const { data: live } = await sb.from("sessions").select("*").in("status", ["ringing", "live", "paused"]).in("kind", ["chat", "call"]).order("created_at");
   const { data: written } = await sb.from("sessions").select("*").eq("status", "waiting").like("kind", "written_%").order("created_at");
   const { data: questions } = await sb.from("sessions").select("*").eq("kind", "question").eq("status", "waiting").order("created_at");
-  await loadLangs([...(live || []), ...(written || []), ...(questions || [])]);
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const { data: ended } = await sb.from("sessions").select("*").eq("status", "done").in("kind", ["chat", "call"])
+    .eq("crystals_charged", 0).gte("created_at", since).order("created_at", { ascending: false }).limit(20);
+  let missed = [];
+  if (ended?.length) {
+    const { data: answered } = await sb.from("messages").select("session_id").eq("sender", "reader").in("session_id", ended.map(s => s.id));
+    const ans = new Set((answered || []).map(m => m.session_id));
+    missed = ended.filter(s => !ans.has(s.id));
+  }
+  await loadLangs([...(live || []), ...(written || []), ...(questions || []), ...missed]);
+  $("missed").innerHTML = missed.map(s => `<div class="item" data-mid="${s.id}">${kindName[s.kind]} ${langTag(s.user_id)}
+      <small>Client ${s.user_id.slice(0, 6)} · ${ago(s.created_at)} · nobody answered</small></div>`).join("");
+  $("mempty").classList.toggle("hidden", missed.length > 0);
+  document.querySelectorAll("[data-mid]").forEach(el => el.onclick = () => openMissed(missed.find(s => s.id === el.dataset.mid)));
   const fresh = [...(live || []), ...(written || []), ...(questions || [])];
   if (knownIds) {
     const n = fresh.find(s => !knownIds.has(s.id));
@@ -248,7 +266,11 @@ async function loadLists() {
   document.querySelectorAll(".list .item").forEach(el => el.onclick = () => open(all.find(s => s.id === el.dataset.id)));
   if (current && !all.find(s => s.id === current.id) && !current.kind.startsWith("written") && current.kind !== "question") {
     // the session ended on the client side
-    $("detail").insertAdjacentHTML("afterbegin", '<p class="muted">This session has ended.</p>');
+    $("detail").insertAdjacentHTML("afterbegin", `<div class="row" style="align-items:center;gap:10px;margin-bottom:8px">
+      <p class="muted" style="margin:0">This session has ended.</p>
+      <button class="gold" id="callback">🔔 Call the client back</button><span class="muted" id="cbinfo"></span></div>`);
+    const endedId = current.id;
+    $("callback").onclick = () => callBack(endedId, $("callback"), $("cbinfo"));
     stopLive();
     current = null;
   }
@@ -353,6 +375,30 @@ async function sendPhoto(sid) {
   if (up.error) { $("derr").textContent = up.error.message; return; }
   const { error } = await sb.functions.invoke("chat-send", { body: { session_id: sid, kind: "photo", media_path: path } });
   if (error) $("derr").textContent = "Not sent: " + error.message;
+}
+
+async function callBack(sessionId, btn, info) {
+  btn.disabled = true;
+  if (!reader.online) await setOnline(true);
+  const { data, error } = await sb.functions.invoke("notify-user", { body: { session_id: sessionId, callback: true } });
+  info.textContent = error ? "Not sent: " + error.message
+    : data?.sent ? "Sent ✓ The client got a notification: “The Fortune Teller is online now”. Stay online."
+    : "The client has notifications turned off, so nothing could be sent.";
+  if (error) btn.disabled = false;
+}
+
+async function openMissed(s) {
+  stopLive(); current = null;
+  await loadLangs([s]);
+  $("detail").innerHTML = `<h2>Missed ${kindName[s.kind].toLowerCase()}</h2>
+    ${langNote(s.user_id, true)}
+    <p class="muted">This client opened a ${kindName[s.kind].toLowerCase()} ${ago(s.created_at)}, nobody answered, and nothing was charged.
+    You cannot write into an ended chat, but you can send the client a notification so they come back.</p>
+    <div class="msgs" id="msgs"></div>
+    <div class="row" style="align-items:center;gap:10px"><button class="gold" id="callback">🔔 Call the client back</button><span class="muted" id="cbinfo"></span></div>`;
+  $("callback").onclick = () => callBack(s.id, $("callback"), $("cbinfo"));
+  const { data: msgs } = await sb.from("messages").select("*").eq("session_id", s.id).order("created_at");
+  (msgs || []).forEach(addMsg);
 }
 
 async function openWritten(s) {
