@@ -140,6 +140,35 @@ $("signup").onclick = async () => {
 };
 $("logout").onclick = async () => { await setOnline(false); await sb.auth.signOut(); location.reload(); };
 
+// ── Alerts: sound + browser notification + blinking tab title when a client arrives or writes ──
+let audioCtx = null, knownIds = null, blinkTimer = null;
+const baseTitle = document.title;
+document.addEventListener("click", () => {          // browsers allow sound only after a click
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) {}
+  if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+});
+function chime() {
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime;
+  [[880, 0], [1175, 0.18], [1568, 0.36], [880, 0.9], [1175, 1.08], [1568, 1.26]].forEach(([f, d]) => {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.value = f; o.type = "sine";
+    g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.35, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.3);
+    o.connect(g).connect(audioCtx.destination); o.start(t + d); o.stop(t + d + 0.32);
+  });
+}
+function alertReader(text) {
+  chime();
+  if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
+    try { new Notification("Mystic Eye", { body: text, requireInteraction: true }); } catch (e) {}
+  }
+  clearInterval(blinkTimer);
+  let on = false;
+  blinkTimer = setInterval(() => { document.title = (on = !on) ? "🔔 " + text : baseTitle; }, 800);
+  const stop = () => { clearInterval(blinkTimer); document.title = baseTitle; window.removeEventListener("focus", stop); document.removeEventListener("click", stop); };
+  window.addEventListener("focus", stop); document.addEventListener("click", stop);
+}
+
 async function start() {
   const { data: { user } } = await sb.auth.getUser();
   if (!user) return;
@@ -155,6 +184,9 @@ async function start() {
   showOnline(reader.online);
   sb.channel("panel")
     .on("postgres_changes", { event: "*", schema: "public", table: "sessions" }, () => loadLists())
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages" }, (p) => {
+      if (p.new.sender === "user" && (current?.id !== p.new.session_id || document.hidden)) alertReader("New message from a client");
+    })
     .subscribe();
   loadLists();
   setInterval(loadLists, 20000);
@@ -171,7 +203,7 @@ async function setOnline(on) {
   await sb.from("readers").update({ online: on, last_seen: new Date().toISOString() }).eq("user_id", me.id);
   reader.online = on; showOnline(on);
 }
-$("toggle").onclick = () => setOnline(!reader.online);
+$("toggle").onclick = () => { setOnline(!reader.online); chime(); }; // also a sound test
 $("lang").onchange = async () => { await sb.from("readers").update({ language: $("lang").value }).eq("user_id", me.id); };
 window.addEventListener("beforeunload", () => { if (reader?.online) navigator.sendBeacon && setOnline(false); });
 
@@ -196,6 +228,12 @@ async function loadLists() {
   const { data: written } = await sb.from("sessions").select("*").eq("status", "waiting").like("kind", "written_%").order("created_at");
   const { data: questions } = await sb.from("sessions").select("*").eq("kind", "question").eq("status", "waiting").order("created_at");
   await loadLangs([...(live || []), ...(written || []), ...(questions || [])]);
+  const fresh = [...(live || []), ...(written || []), ...(questions || [])];
+  if (knownIds) {
+    const n = fresh.find(s => !knownIds.has(s.id));
+    if (n) alertReader(n.kind === "chat" ? "A client wants to chat NOW" : n.kind === "call" ? "A client is calling NOW" : "New " + (kindName[n.kind] || "request"));
+  }
+  knownIds = new Set(fresh.map(s => s.id));
   $("questions").innerHTML = (questions || []).map(s => `<div class="item ${current?.id === s.id ? "sel" : ""}" data-id="${s.id}">
       Question ${langTag(s.user_id)} <small>Paid ◆ ${s.price} · ${ago(s.created_at)} · ${leftOf24(s.created_at)}</small></div>`).join("");
   $("qempty").classList.toggle("hidden", (questions || []).length > 0);
